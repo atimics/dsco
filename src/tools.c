@@ -13610,13 +13610,17 @@ static bool tool_talons_goal_create(const char *input, char *result, size_t rlen
         free(desc); free(grip_s); free(strategy_s);
         return false;
     }
+    jbuf_t label;
+    jbuf_init(&label, 128);
+    jbuf_append_json_str(&label, talons_goal_get(&g_talons, id)->description);
     snprintf(result, rlen,
-             "{\"ok\":true,\"goal_id\":%d,\"description\":\"%.*s\","
+             "{\"ok\":true,\"goal_id\":%d,\"description\":%s,"
              "\"grip\":\"%s\",\"strategy\":\"%s\",\"priority\":%.2f,"
              "\"max_attempts\":%d}",
-             id, 80, desc ? desc : "",
+             id, label.data,
              talons_grip_name(grip), talons_strategy_name(strategy),
              priority, grip == GRIP_TENTATIVE ? 1 : grip == GRIP_HOLDING ? 3 : grip == GRIP_LOCKED ? 7 : 20);
+    jbuf_free(&label);
     free(desc); free(grip_s); free(strategy_s);
     return true;
 }
@@ -13656,7 +13660,7 @@ static bool tool_talons_goal_advance(const char *input, char *result, size_t rle
 
     if (ok && confidence > 0) talons_goal_update_confidence(&g_talons, goal_id, confidence);
     if (ok && (g->state == GOAL_CAPTURED || g->state == GOAL_ESCAPED)) {
-        self_improve_record_goal_state(&g_self_improve, "talons", g->state, g->max_attempts,
+        self_improve_record_goal_state(&g_self_improve, "talons", g->state, g->grip,
                                        g->completed_at - g->created_at);
     }
     snprintf(result, rlen,
@@ -13699,8 +13703,12 @@ static bool tool_talons_tournament(const char *input, char *result, size_t rlen)
             goto done;
         }
         ok = true;
-        snprintf(result, rlen, "{\"ok\":true,\"tournament_id\":%d,\"objective\":\"%.*s\"}",
-                 id, 80, objective ? objective : "");
+        jbuf_t title;
+        jbuf_init(&title, 128);
+        jbuf_append_json_str(&title, talons_tournament_get(&g_talons, id)->objective);
+        snprintf(result, rlen, "{\"ok\":true,\"tournament_id\":%d,\"objective\":%s}",
+                 id, title.data);
+        jbuf_free(&title);
     } else if (strcasecmp(step, "add") == 0) {
         char *strat_s = json_get_str(input, "strategy");
         strategy_type_t strat = STRATEGY_DIRECT;

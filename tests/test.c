@@ -12929,7 +12929,10 @@ static void exercise_talons(bool reload) {
     tools_init();
 #define RUN_TALONS(input) tools_execute("talons", input, result, sizeof(result))
     if (!reload) {
-        ASSERT(RUN_TALONS("{\"action\":\"goal\",\"goal\":\"sample\"}"), "create goal");
+        ASSERT(RUN_TALONS("{\"action\":\"goal\",\"goal\":\"a \\\"quote\\\"\"}"), "create goal");
+        char *description = json_get_str(result, "description");
+        ASSERT(description && strcmp(description, "a \"quote\"") == 0, "quoted goal round trip");
+        free(description);
         ASSERT(json_get_int(result, "goal_id", -1) == 0, "first goal id");
         ASSERT(!RUN_TALONS("{\"action\":\"advance\",\"step\":\"capture\"}"), "missing id");
         ASSERT(!RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"grip\"}"),
