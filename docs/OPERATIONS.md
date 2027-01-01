@@ -14,6 +14,25 @@ make -j8
 make test
 ```
 
+### Talons goals and tournaments
+
+Pass the operation as `action` and the transition as `step`. A new goal returns
+`goal_id`. Use its value for each advance, including when the ID is zero.
+
+```json
+{"action":"goal","goal":"Check a release","strategy":"direct"}
+{"action":"advance","goal_id":0,"step":"strike"}
+{"action":"advance","goal_id":0,"step":"capture","result":"checks passed"}
+```
+
+For a tournament use `action=tournament` and steps `begin`, `add`, `result` and
+`decide`. Pass the returned `tournament_id` after beginning and each
+`competitor_id` when reporting a score.
+
+The VFS bucket `talons_strategy` retains strategy counts when storage is enabled.
+A first win gives the strategy a success rate of 0.75, including its neutral
+prior. Goals, tournaments and session counters start fresh on restart.
+
 ### Run Hygiene Targets
 
 ```bash

@@ -6,6 +6,8 @@ The format loosely follows Keep a Changelog with an `Unreleased` section.
 
 ## [Unreleased]
 
+- Fixed Talons goal and tournament steps and retained fractional strategy scores across restarts.
+
 ## [1.0.0]
 
 ### Added
