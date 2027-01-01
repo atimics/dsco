@@ -5140,6 +5140,7 @@ static void test_md_code_block_truncation_notice(void) {
     char *out = test_slurp_file(tmp);
     ASSERT(out != NULL, "captured output");
     ASSERT(strstr(out, "[code block truncated]") != NULL, "truncation marker emitted");
+    md_reset(&r);
     free(out);
     free(line);
     fclose(tmp);
@@ -13688,6 +13689,9 @@ int main(void) {
 
     /* ── §1-§8: Post-LLM Virtual OS Subsystem Tests ───────────────── */
 
+    /* The pipeline tests used main's scratch arena. End that lifetime before
+     * the allocator tests start their own independent init/shutdown cycles. */
+    arena_subsystem_shutdown();
     /* §2: Arena allocator */
     test_vos_arena_init_shutdown();
     test_vos_scratch_alloc();
