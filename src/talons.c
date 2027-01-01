@@ -364,7 +364,8 @@ bool talons_tournament_result(talons_engine_t *t, int tournament_id,
         return false;
 
     tournament_competitor_t *c = &tr->competitors[competitor_id];
-    if (c->finished) return false;
+    if (c->finished)
+        return false;
     c->score = score;
     c->cost = cost;
     c->finished = true;
@@ -417,7 +418,8 @@ int talons_tournament_decide(talons_engine_t *t, int tournament_id) {
         }
     }
 
-    if (best_id < 0) return -1;
+    if (best_id < 0)
+        return -1;
     tr->winner_id = best_id;
     tr->competitors[best_id].winner = true;
     tr->decided = true;
@@ -551,8 +553,7 @@ static void persist_strategy_from(const talons_engine_t *t, int si) {
     const char *name = talons_strategy_name((strategy_type_t)si);
     double rate = t->strategy_success[si] / (double)t->strategy_attempts[si];
     char json[256];
-    snprintf(json, sizeof(json),
-             "{\"wins\":%.17g,\"attempts\":%d,\"rate\":%.4f}",
+    snprintf(json, sizeof(json), "{\"wins\":%.17g,\"attempts\":%d,\"rate\":%.4f}",
              t->strategy_success[si], t->strategy_attempts[si], rate);
     vfs_kv_put_str(g_talons_vfs, "talons_strategy", name, json);
 }

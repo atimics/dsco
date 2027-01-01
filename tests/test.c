@@ -12939,26 +12939,32 @@ static void exercise_talons(bool reload) {
         ASSERT(!RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"grip\"}"),
                "grip before strike");
         ASSERT(RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"strike\"}"), "strike");
-        ASSERT(RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"capture\"}"), "capture");
+        ASSERT(RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"capture\"}"),
+               "capture");
         ASSERT(!RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"capture\"}"),
                "repeated capture should fail");
     }
     ASSERT(RUN_TALONS("{\"action\":\"status\"}"), "status");
     ASSERT(strstr(result, "\"direct\":0.750"), "one win plus half-win prior over two attempts");
     ASSERT(json_get_int(result, "wins", -1) == (reload ? 0 : 1), "session wins");
-    if (!reload) return;
+    if (!reload)
+        return;
 
     ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"begin\",\"objective\":\"sample\"}"),
            "begin");
     ASSERT(json_get_int(result, "tournament_id", -1) == 0, "first tournament id");
     ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"add\",\"tournament_id\":0,"
-                      "\"label\":\"first\"}"), "add first");
+                      "\"label\":\"first\"}"),
+           "add first");
     ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"add\",\"tournament_id\":0,"
-                      "\"label\":\"second\"}"), "add second");
+                      "\"label\":\"second\"}"),
+           "add second");
     ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"result\",\"tournament_id\":0,"
-                      "\"competitor_id\":0,\"score\":0}"), "report first");
+                      "\"competitor_id\":0,\"score\":0}"),
+           "report first");
     ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"result\",\"tournament_id\":0,"
-                      "\"competitor_id\":1,\"score\":1}"), "report second");
+                      "\"competitor_id\":1,\"score\":1}"),
+           "report second");
     ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"decide\",\"tournament_id\":0}"),
            "decide");
     ASSERT(json_get_int(result, "winner_id", -1) == 1, "highest quality wins");
@@ -12975,15 +12981,16 @@ static void test_talons_restart(void) {
         pid_t pid = fork();
         if (pid == 0) {
             vfs_db_t *db = vfs_open(path);
-            if (!db) _exit(1);
+            if (!db)
+                _exit(1);
             talons_set_vfs(db);
             exercise_talons(i == 1);
             vfs_close(db);
             _exit(tests_failed == 0 ? 0 : 1);
         }
         int status;
-        if (pid < 0 || waitpid(pid, &status, 0) != pid ||
-            !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
+            WEXITSTATUS(status) != 0) {
             unlink(path);
             FAIL("Talons child failed");
             return;
