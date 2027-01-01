@@ -289,3 +289,10 @@ Expected Anthropic subscription path:
 
 - Use `/context` and `/compact`.
 - Tune offload threshold with `DSCO_CONTEXT_OFFLOAD_BYTES`.
+
+### Full build from a fresh checkout
+
+Run `python3 scripts/prepare_image_headers.py` before `make` to populate
+the three ignored stb image headers used by the application. This explicit
+setup verifies the pinned files and leaves differing local versions alone.
+The unit test target does not require those headers or network access.

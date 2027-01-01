@@ -41,7 +41,7 @@ SRC_NAMES = main.c agent.c llm.c tools.c json_util.c ast.c swarm.c tui.c \
 	agent_profile.c orchestrator.c vecstore.c tamper.c sealed_store.c \
 	se_store.c watchdog.c audit_log.c heartbeat.c env_guard.c peer_bootstrap.c presence.c \
 	project.c project_mux.c project_grid.c \
-	dsco_accel.c dsco_mlx.c dsco_pool.c \
+	dsco_accel.c dsco_mlx.c dsco_pool.c dsco_dht.c \
 	fingerprint.c trust.c toolmgmt.c connector.c openrouter_cache.c \
 	startup.c plot.c self_improve.c pets.c img_util.c net_tool.c plan_optimizer.c cost_model.c plan_cache.c \
 	$(OPTIONAL_SRCS)
@@ -159,7 +159,6 @@ endif
 OPTIONAL_SRCS =
 ifneq ($(SODIUM_CFLAGS),)
 OPTIONAL_SRCS += mesh.c
-OPTIONAL_SRCS += dsco_dht.c
 OPTIONAL_SRCS += dht_impl.c
 ifneq ($(MBEDTLS_PREFIX),)
 OPTIONAL_SRCS += net_server.c
@@ -175,7 +174,7 @@ debug: $(DEBUG_TARGET)
 dev: $(DEBUG_TARGET)
 
 dsc: dsc.c
-	$(CC) -O2 -std=c2y $(C2Y_WARNING_FLAGS) -D_POSIX_C_SOURCE=200809L -o $@ $< -lcurl -lreadline
+	$(CC) -O2 -std=$(C_STD) $(PLATFORM_FLAGS) $(C2Y_WARNING_FLAGS) -D_POSIX_C_SOURCE=200809L -o $@ $< -lcurl -lreadline
 
 $(DEBUG_TARGET): $(DEBUG_OBJS)
 	$(CC) $(DEBUG_CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)

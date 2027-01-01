@@ -2993,7 +2993,11 @@ void agent_run(const char *api_key, const char *model,
 
 #ifdef HAVE_READLINE
     rl_attempted_completion_function = command_completion;
+#ifdef __APPLE__
     rl_completion_display_matches_hook = (VFunction *)command_completion_display;
+#else
+    rl_completion_display_matches_hook = command_completion_display;
+#endif
     rl_bind_key('/', slash_completion_key);
     rl_bind_key('\f', dsco_clear_screen);  /* Ctrl+L clears screen */
     rl_basic_word_break_characters = " \t\n";
