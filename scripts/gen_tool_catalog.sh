@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC="$ROOT/tools.c"
+SRC="$ROOT/src/tools.c"
 OUT="$ROOT/docs/TOOL_CATALOG.md"
 TMP="$(mktemp)"
 CHECK=0
@@ -14,17 +14,19 @@ fi
 {
   echo "# Built-in Tool Catalog"
   echo
-  echo "This catalog is generated from \`tools.c\` tool registrations (\`.name\` / \`.description\` pairs)."
+  echo "This catalog is generated from \`src/tools.c\` tool registrations (\`.name\` / \`.description\` pairs)."
   echo
-  echo "- Source: \`tools.c\`"
+  echo "- Source: \`src/tools.c\`"
 
   awk '
+  /static const tool_def_t s_tools\[\]/ { registry=1 }
+  /^};/ { registry=0 }
+  !registry { next }
   /\.name = "/ {
     name=$0
     sub(/.*\.name = "/, "", name)
     sub(/".*/, "", name)
     pending=name
-    next
   }
   /\.description = "/ {
     if (pending != "") {
