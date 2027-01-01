@@ -13,7 +13,12 @@ INC_DIR = include
 TEST_DIR = tests
 BUILD_DIR ?= build
 
-BASE_CFLAGS = -Wall -Wextra -O3 -std=c2y $(C2Y_WARNING_FLAGS) -D_POSIX_C_SOURCE=200809L \
+# GCC 14 and earlier do not recognize c2y.
+C_STD := $(shell $(CC) -std=c2y -E -x c /dev/null >/dev/null 2>&1 && echo c2y || echo c2x)
+ifeq ($(UNAME_S),Linux)
+PLATFORM_FLAGS := -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=700
+endif
+BASE_CFLAGS = -Wall -Wextra -O3 -std=$(C_STD) $(PLATFORM_FLAGS) $(C2Y_WARNING_FLAGS) -D_POSIX_C_SOURCE=200809L \
 	-I$(INC_DIR) \
 	-march=native -mtune=native -funroll-loops -fvisibility=hidden \
 	-MMD -MP \
@@ -36,15 +41,15 @@ SRC_NAMES = main.c agent.c llm.c tools.c json_util.c ast.c swarm.c tui.c \
 	agent_profile.c orchestrator.c vecstore.c tamper.c sealed_store.c \
 	se_store.c watchdog.c audit_log.c heartbeat.c env_guard.c peer_bootstrap.c presence.c \
 	project.c project_mux.c project_grid.c \
-	dsco_accel.c dsco_mlx.c dsco_pool.c \
+	dsco_accel.c dsco_mlx.c dsco_pool.c dsco_dht.c \
 	fingerprint.c trust.c toolmgmt.c connector.c openrouter_cache.c \
-	startup.c plot.c self_improve.c pets.c img_util.c \
+	startup.c plot.c self_improve.c pets.c img_util.c net_tool.c plan_optimizer.c cost_model.c plan_cache.c \
 	$(OPTIONAL_SRCS)
 TEST_SRC_NAMES = test.c
 
 SRCS = $(addprefix $(SRC_DIR)/, $(SRC_NAMES))
-# Test links against all src objects except main.c and agent.c
-LIB_SRCS = $(filter-out $(SRC_DIR)/main.c $(SRC_DIR)/agent.c $(SRC_DIR)/orchestrator.c, $(SRCS))
+# The image decoder is used only by agent.c and requires external stb headers.
+LIB_SRCS = $(filter-out $(SRC_DIR)/main.c $(SRC_DIR)/agent.c $(SRC_DIR)/orchestrator.c $(SRC_DIR)/img_util.c, $(SRCS))
 
 OBJ_DIR := $(BUILD_DIR)/obj
 DEBUG_OBJ_DIR := $(BUILD_DIR)/obj-debug
@@ -56,7 +61,7 @@ ASAN_TEST_OBJ_DIR := $(BUILD_DIR)/asan-test
 UBSAN_TEST_OBJ_DIR := $(BUILD_DIR)/ubsan-test
 
 OBJS = $(SRC_NAMES:%.c=$(OBJ_DIR)/%.o)
-LIB_OBJS = $(filter-out $(OBJ_DIR)/main.o $(OBJ_DIR)/agent.o $(OBJ_DIR)/orchestrator.o, $(OBJS))
+LIB_OBJS = $(filter-out $(OBJ_DIR)/main.o $(OBJ_DIR)/agent.o $(OBJ_DIR)/orchestrator.o $(OBJ_DIR)/img_util.o, $(OBJS))
 TEST_OBJS = $(TEST_SRC_NAMES:%.c=$(TEST_OBJ_DIR)/%.o) $(LIB_OBJS:$(OBJ_DIR)/%=$(TEST_OBJ_DIR)/%)
 TEST_COVERAGE_OBJS = $(TEST_SRC_NAMES:%.c=$(TEST_COVERAGE_OBJ_DIR)/%.o) $(LIB_OBJS:$(OBJ_DIR)/%=$(TEST_COVERAGE_OBJ_DIR)/%)
 DEBUG_OBJS = $(SRC_NAMES:%.c=$(DEBUG_OBJ_DIR)/%.o)
@@ -70,7 +75,7 @@ ASAN_LDFLAGS = -fsanitize=address
 UBSAN_CFLAGS = $(BASE_CFLAGS) -O0 -g -fno-omit-frame-pointer -fno-inline -fsanitize=undefined -fno-sanitize-recover=all
 UBSAN_LDFLAGS = -fsanitize=undefined -fno-sanitize-recover=all
 DEBUG_CFLAGS = $(BASE_CFLAGS) -O0 -g -fno-omit-frame-pointer -fno-inline -DDSCO_DEV_BINARY
-LITE_CFLAGS ?= -Oz -std=c2y $(C2Y_WARNING_FLAGS) -D_POSIX_C_SOURCE=200809L \
+LITE_CFLAGS ?= -Oz -std=$(C_STD) $(PLATFORM_FLAGS) $(C2Y_WARNING_FLAGS) -D_POSIX_C_SOURCE=200809L \
 	-I$(INC_DIR) -DBUILD_DATE='"$(BUILD_DATE)"' -DGIT_HASH='"$(GIT_HASH)"'
 COVERAGE_CFLAGS = $(BASE_CFLAGS) -O0 -g -fno-omit-frame-pointer -fno-inline --coverage
 COVERAGE_LDFLAGS = --coverage
@@ -154,11 +159,6 @@ endif
 OPTIONAL_SRCS =
 ifneq ($(SODIUM_CFLAGS),)
 OPTIONAL_SRCS += mesh.c
-OPTIONAL_SRCS += net_tool.c
-OPTIONAL_SRCS += plan_optimizer.c
-OPTIONAL_SRCS += cost_model.c
-OPTIONAL_SRCS += plan_cache.c
-OPTIONAL_SRCS += dsco_dht.c
 OPTIONAL_SRCS += dht_impl.c
 ifneq ($(MBEDTLS_PREFIX),)
 OPTIONAL_SRCS += net_server.c
@@ -174,7 +174,7 @@ debug: $(DEBUG_TARGET)
 dev: $(DEBUG_TARGET)
 
 dsc: dsc.c
-	$(CC) -O2 -std=c2y $(C2Y_WARNING_FLAGS) -D_POSIX_C_SOURCE=200809L -o $@ $< -lcurl -lreadline
+	$(CC) -O2 -std=$(C_STD) $(PLATFORM_FLAGS) $(C2Y_WARNING_FLAGS) -D_POSIX_C_SOURCE=200809L -o $@ $< -lcurl -lreadline
 
 $(DEBUG_TARGET): $(DEBUG_OBJS)
 	$(CC) $(DEBUG_CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)

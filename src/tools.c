@@ -13114,6 +13114,7 @@ static void ensure_wt_init(void) {
         governance_init(&g_governance);
         memory_store_init(&g_memory);
         talons_init(&g_talons);
+        talons_restore_strategy_history(&g_talons);
         /* Register self as agent */
         const char *self_id = getenv("DSCO_AGENT_ID");
         if (!self_id) self_id = "root";
@@ -13580,6 +13581,8 @@ static bool tool_memory_status(const char *input, char *result, size_t rlen) {
 static bool tool_talons_goal_create(const char *input, char *result, size_t rlen) {
     ensure_wt_init();
     char *desc = json_get_str(input, "description");
+    if (!desc)
+        desc = json_get_str(input, "goal");
     char *grip_s = json_get_str(input, "grip");
     char *strategy_s = json_get_str(input, "strategy");
     double priority = json_get_double(input, "priority", 0);
@@ -13603,85 +13606,98 @@ static bool tool_talons_goal_create(const char *input, char *result, size_t rlen
     }
 
     int id = talons_goal_create(&g_talons, desc, priority, grip, strategy, deadline);
+    if (id < 0) {
+        snprintf(result, rlen, "{\"error\":\"goal limit reached\"}");
+        free(desc);
+        free(grip_s);
+        free(strategy_s);
+        return false;
+    }
+    jbuf_t label;
+    jbuf_init(&label, 128);
+    jbuf_append_json_str(&label, talons_goal_get(&g_talons, id)->description);
     snprintf(result, rlen,
-             "{\"ok\":true,\"goal_id\":%d,\"description\":\"%.*s\","
+             "{\"ok\":true,\"goal_id\":%d,\"description\":%s,"
              "\"grip\":\"%s\",\"strategy\":\"%s\",\"priority\":%.2f,"
              "\"max_attempts\":%d}",
-             id, 80, desc ? desc : "",
-             talons_grip_name(grip), talons_strategy_name(strategy),
-             priority, grip == GRIP_TENTATIVE ? 1 : grip == GRIP_HOLDING ? 3 : grip == GRIP_LOCKED ? 7 : 20);
+             id, label.data, talons_grip_name(grip), talons_strategy_name(strategy), priority,
+             grip == GRIP_TENTATIVE ? 1
+             : grip == GRIP_HOLDING ? 3
+             : grip == GRIP_LOCKED  ? 7
+                                    : 20);
+    jbuf_free(&label);
     free(desc); free(grip_s); free(strategy_s);
     return true;
 }
 
 static bool tool_talons_goal_advance(const char *input, char *result, size_t rlen) {
     ensure_wt_init();
-    int goal_id = (int)json_get_double(input, "goal_id", 0);
-    char *action = json_get_str(input, "action");
+    int goal_id = json_get_int(input, "goal_id", -1);
+    char *step = json_get_str(input, "step");
     char *res_text = json_get_str(input, "result");
     double cost = json_get_double(input, "cost", 0);
     double confidence = json_get_double(input, "confidence", 0);
 
     bool ok = false;
-    const char *new_state = "unknown";
-
-    if (!action) {
-        snprintf(result, rlen, "{\"error\":\"action required: stalk|strike|grip|capture|escaped|abandon\"}");
-        free(action); free(res_text);
+    const goal_t *g = talons_goal_get(&g_talons, goal_id);
+    if (!step || !g || g->state >= GOAL_CAPTURED) {
+        snprintf(result, rlen, "{\"error\":\"step and an active goal_id required\"}");
+        free(step);
+        free(res_text);
         return false;
     }
 
-    if (strcasecmp(action, "stalk") == 0) {
+    if (strcasecmp(step, "stalk") == 0) {
         ok = talons_goal_stalk(&g_talons, goal_id);
-        new_state = "stalking";
-    } else if (strcasecmp(action, "strike") == 0) {
+    } else if (strcasecmp(step, "strike") == 0) {
         ok = talons_goal_strike(&g_talons, goal_id);
-        new_state = "striking";
-    } else if (strcasecmp(action, "grip") == 0) {
+    } else if (strcasecmp(step, "grip") == 0) {
         ok = talons_goal_grip(&g_talons, goal_id);
-        new_state = "gripping";
-    } else if (strcasecmp(action, "capture") == 0) {
+    } else if (strcasecmp(step, "capture") == 0) {
         ok = talons_goal_capture(&g_talons, goal_id, res_text, cost);
-        new_state = "captured";
-        self_improve_record_goal_state(&g_self_improve, "talons", 4 /*captured*/, 0, 0);
-    } else if (strcasecmp(action, "escaped") == 0) {
-        bool retrying = talons_goal_escaped(&g_talons, goal_id, res_text, cost);
-        new_state = retrying ? "stalking (retry)" : "escaped";
+    } else if (strcasecmp(step, "escaped") == 0 &&
+               (g->state == GOAL_STRIKING || g->state == GOAL_GRIPPING)) {
+        /* false means retries are exhausted, which is still a valid transition. */
+        talons_goal_escaped(&g_talons, goal_id, res_text, cost);
         ok = true;
-    } else if (strcasecmp(action, "abandon") == 0) {
+    } else if (strcasecmp(step, "abandon") == 0) {
         ok = talons_goal_abandon(&g_talons, goal_id, res_text);
-        new_state = "abandoned";
     }
 
-    if (confidence > 0) talons_goal_update_confidence(&g_talons, goal_id, confidence);
-
-    const goal_t *g = talons_goal_get(&g_talons, goal_id);
+    if (ok && confidence > 0)
+        talons_goal_update_confidence(&g_talons, goal_id, confidence);
+    if (ok && (g->state == GOAL_CAPTURED || g->state == GOAL_ESCAPED)) {
+        self_improve_record_goal_state(&g_self_improve, "talons", g->state, g->grip,
+                                       g->completed_at - g->created_at);
+    }
     snprintf(result, rlen,
              "{\"ok\":%s,\"goal_id\":%d,\"new_state\":\"%s\","
              "\"attempts\":%d,\"confidence\":%.3f}",
-             ok ? "true" : "false", goal_id, new_state,
-             g ? g->attempts : 0, g ? g->confidence : 0);
-    free(action); free(res_text);
-    return true;
+             ok ? "true" : "false", goal_id, talons_goal_state_name(g->state), g->attempts,
+             g->confidence);
+    free(step);
+    free(res_text);
+    return ok;
 }
 
 static bool tool_talons_tournament(const char *input, char *result, size_t rlen) {
     ensure_wt_init();
-    char *action = json_get_str(input, "action");
+    char *step = json_get_str(input, "step");
+    bool ok = false;
     char *objective = json_get_str(input, "objective");
-    int tid = (int)json_get_double(input, "tournament_id", 0);
-    int cid = (int)json_get_double(input, "competitor_id", 0);
+    int tid = json_get_int(input, "tournament_id", -1);
+    int cid = json_get_int(input, "competitor_id", -1);
     char *label = json_get_str(input, "label");
     double score = json_get_double(input, "score", 0);
     double cost = json_get_double(input, "cost", 0);
     char *res_text = json_get_str(input, "result");
 
-    if (!action) {
-        snprintf(result, rlen, "{\"error\":\"action required: begin|add|result|decide\"}");
+    if (!step) {
+        snprintf(result, rlen, "{\"error\":\"step required: begin|add|result|decide\"}");
         goto done;
     }
 
-    if (strcasecmp(action, "begin") == 0) {
+    if (strcasecmp(step, "begin") == 0) {
         double wq = json_get_double(input, "weight_quality", 0);
         double ws = json_get_double(input, "weight_speed", 0);
         double wc = json_get_double(input, "weight_cost", 0);
@@ -13690,33 +13706,47 @@ static bool tool_talons_tournament(const char *input, char *result, size_t rlen)
                                           wq > 0 ? wq : 0.5,
                                           ws > 0 ? ws : 0.3,
                                           wc > 0 ? wc : 0.2);
-        snprintf(result, rlen, "{\"ok\":true,\"tournament_id\":%d,\"objective\":\"%.*s\"}",
-                 id, 80, objective ? objective : "");
-    } else if (strcasecmp(action, "add") == 0) {
+        if (id < 0) {
+            snprintf(result, rlen, "{\"error\":\"tournament limit reached\"}");
+            goto done;
+        }
+        ok = true;
+        jbuf_t title;
+        jbuf_init(&title, 128);
+        jbuf_append_json_str(&title, talons_tournament_get(&g_talons, id)->objective);
+        snprintf(result, rlen, "{\"ok\":true,\"tournament_id\":%d,\"objective\":%s}", id,
+                 title.data);
+        jbuf_free(&title);
+    } else if (strcasecmp(step, "add") == 0) {
         char *strat_s = json_get_str(input, "strategy");
         strategy_type_t strat = STRATEGY_DIRECT;
         if (strat_s && strcasecmp(strat_s, "flanking") == 0) strat = STRATEGY_FLANKING;
         int id = talons_tournament_add(&g_talons, tid, label, strat);
         snprintf(result, rlen, "{\"ok\":%s,\"competitor_id\":%d}", id >= 0 ? "true" : "false", id);
+        ok = id >= 0;
         free(strat_s);
-    } else if (strcasecmp(action, "result") == 0) {
-        bool ok = talons_tournament_result(&g_talons, tid, cid, score, cost, res_text);
+    } else if (strcasecmp(step, "result") == 0) {
+        ok = talons_tournament_result(&g_talons, tid, cid, score, cost, res_text);
         const tournament_t *tr = talons_tournament_get(&g_talons, tid);
         snprintf(result, rlen,
                  "{\"ok\":%s,\"decided\":%s,\"winner\":%d}",
                  ok ? "true" : "false",
                  (tr && tr->decided) ? "true" : "false",
                  tr ? tr->winner_id : -1);
-    } else if (strcasecmp(action, "decide") == 0) {
+    } else if (strcasecmp(step, "decide") == 0) {
         int winner = talons_tournament_decide(&g_talons, tid);
+        ok = winner >= 0;
         snprintf(result, rlen, "{\"winner_id\":%d}", winner);
     } else {
-        snprintf(result, rlen, "{\"error\":\"unknown action: %s\"}", action);
+        snprintf(result, rlen, "{\"error\":\"unknown tournament step\"}");
     }
 
 done:
-    free(action); free(objective); free(label); free(res_text);
-    return true;
+    free(step);
+    free(objective);
+    free(label);
+    free(res_text);
+    return ok;
 }
 
 static bool tool_talons_recommend(const char *input, char *result, size_t rlen) {
@@ -20360,7 +20390,36 @@ static const tool_def_t s_tools[] = {
     { .name = "killswitch", .description = "Kill switch control: trigger, resolve, status.", .input_schema_json = "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"description\":\"trigger|resolve|status\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"action\"]}", .execute = tool_killswitch_dispatch },
     { .name = "governance", .description = "Governance controls: status, authorize, checkpoint, budget, audit, param.", .input_schema_json = "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"description\":\"status|authorize|checkpoint|budget|audit|param\"},\"operation\":{\"type\":\"string\"},\"amount\":{\"type\":\"number\"},\"param\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"action\"]}", .execute = tool_governance_dispatch },
     { .name = "memory_tier", .description = "Three-tier memory: store, recall, promote, forget, status.", .input_schema_json = "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"description\":\"store|recall|promote|forget|status\"},\"key\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"}},\"required\":[\"action\"]}", .execute = tool_memory_dispatch },
-    { .name = "talons", .description = "Competitive execution (Talons): goal, advance, tournament, recommend, status.", .input_schema_json = "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"description\":\"goal|advance|tournament|recommend|status\"},\"goal\":{\"type\":\"string\"},\"step\":{\"type\":\"string\"}},\"required\":[\"action\"]}", .execute = tool_talons_dispatch },
+    {.name = "talons",
+     .description = "Competitive execution (Talons): goal, advance, tournament, recommend, status.",
+     .input_schema_json =
+         "{\"type\":\"object\",\"properties\":{"
+         "\"action\":{\"type\":\"string\",\"enum\":[\"goal\",\"advance\",\"tournament\","
+         "\"recommend\",\"status\"]},"
+         "\"step\":{\"type\":\"string\",\"description\":\"advance: "
+         "stalk|strike|grip|capture|escaped|abandon. tournament: begin|add|result|decide.\"},"
+         "\"goal_id\":{\"type\":\"integer\"},"
+         "\"tournament_id\":{\"type\":\"integer\"},"
+         "\"competitor_id\":{\"type\":\"integer\"},"
+         "\"goal\":{\"type\":\"string\"},"
+         "\"description\":{\"type\":\"string\"},"
+         "\"grip\":{\"type\":\"string\"},"
+         "\"strategy\":{\"type\":\"string\"},"
+         "\"objective\":{\"type\":\"string\"},"
+         "\"label\":{\"type\":\"string\"},"
+         "\"result\":{\"type\":\"string\"},"
+         "\"priority\":{\"type\":\"number\"},"
+         "\"deadline\":{\"type\":\"number\"},"
+         "\"cost\":{\"type\":\"number\"},"
+         "\"confidence\":{\"type\":\"number\"},"
+         "\"weight_quality\":{\"type\":\"number\"},"
+         "\"weight_speed\":{\"type\":\"number\"},"
+         "\"weight_cost\":{\"type\":\"number\"},"
+         "\"score\":{\"type\":\"number\"},"
+         "\"time_pressure\":{\"type\":\"number\"},"
+         "\"resource_budget\":{\"type\":\"number\"},"
+         "\"complexity\":{\"type\":\"number\"}},\"required\":[\"action\"]}",
+     .execute = tool_talons_dispatch},
     { .name = "wings_talons_status", .description = "Unified Wings+Talons+Immune system status.", .input_schema_json = "{\"type\":\"object\",\"properties\":{}}", .execute = tool_wings_talons_status, .is_read_only = true, .is_concurrent = true },
 
     /* ══════════════════════════════════════════════════════════════════════

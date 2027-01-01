@@ -1448,7 +1448,7 @@ bool conv_load_ex(conversation_t *c, session_state_t *session, const char *path)
         free(role_str);
 
         /* Find the "content" array within this message */
-        const char *content_start = json_get_raw(p, "content");
+        char *content_start = json_get_raw(p, "content");
         if (content_start && *content_start == '[') {
             /* Add a new message */
             message_t *m = NULL;
@@ -1504,6 +1504,8 @@ bool conv_load_ex(conversation_t *c, session_state_t *session, const char *path)
                 }
             }
         }
+
+        free(content_start);
 
         /* Skip to end of this message object */
         int depth = 1; p++;

@@ -22,6 +22,8 @@
 #include "vm.h"
 #include "scheduler.h"
 #include "vfs.h"
+#include "talons.h"
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1361,8 +1363,8 @@ static void test_openrouter_request_includes_external_tools_and_tool_choice(void
            "should include external tool");
     ASSERT(strstr(req, "\"tool_choice\":\"required\"") != NULL,
            "should map any -> required");
-    ASSERT(strstr(req, "\"thinking\":{\"type\":\"disabled\"}") != NULL,
-           "kimi openrouter request should disable thinking for tool mode");
+    ASSERT(strstr(req, "\"thinking\":") == NULL,
+           "OpenRouter should omit the unsupported explicit thinking flag");
 
     free(req);
     provider_free(p);
@@ -5138,6 +5140,7 @@ static void test_md_code_block_truncation_notice(void) {
     char *out = test_slurp_file(tmp);
     ASSERT(out != NULL, "captured output");
     ASSERT(strstr(out, "[code block truncated]") != NULL, "truncation marker emitted");
+    md_reset(&r);
     free(out);
     free(line);
     fclose(tmp);
@@ -7322,6 +7325,8 @@ static void test_provider_profile_env_resolution_uses_aliases(void) {
     TEST("provider env resolution uses profile aliases");
 
     char saved_hf[256], saved_huggingface[256], saved_github[256];
+    const char *gh_token = getenv("GH_TOKEN");
+    char *saved_gh = gh_token ? safe_strdup(gh_token) : NULL;
     char saved_copilot[256], saved_glm[256], saved_zai[256], saved_z_ai[256];
     bool had_hf = false, had_huggingface = false, had_github = false;
     bool had_copilot = false, had_glm = false, had_zai = false, had_z_ai = false;
@@ -7335,6 +7340,7 @@ static void test_provider_profile_env_resolution_uses_aliases(void) {
 
     unsetenv("HUGGINGFACE_API_KEY");
     unsetenv("COPILOT_GITHUB_TOKEN");
+    unsetenv("GH_TOKEN");
     unsetenv("GLM_API_KEY");
     unsetenv("ZAI_API_KEY");
     setenv("HF_TOKEN", "hf-profile-token", 1);
@@ -7345,6 +7351,8 @@ static void test_provider_profile_env_resolution_uses_aliases(void) {
     const char *github = provider_resolve_api_key("github");
     const char *zai = provider_resolve_api_key("z-ai");
 
+    test_restore_env("GH_TOKEN", saved_gh, saved_gh != NULL);
+    free(saved_gh);
     ASSERT(hf && strcmp(hf, "hf-profile-token") == 0,
            "hf alias should resolve HF_TOKEN through huggingface profile");
     ASSERT(github && strcmp(github, "github-profile-token") == 0,
@@ -12915,12 +12923,91 @@ static void test_workflow_retry_budget_deadletters(void) {
     PASS();
 }
 
+/* Run each Talons session in its own process, before any singleton is initialized.
+ * Only the SQLite file can carry a strategy from one session to the next. */
+static void exercise_talons(bool reload) {
+    char result[4096];
+    tools_init();
+#define RUN_TALONS(input) tools_execute("talons", input, result, sizeof(result))
+    if (!reload) {
+        ASSERT(RUN_TALONS("{\"action\":\"goal\",\"goal\":\"a \\\"quote\\\"\"}"), "create goal");
+        char *description = json_get_str(result, "description");
+        ASSERT(description && strcmp(description, "a \"quote\"") == 0, "quoted goal round trip");
+        free(description);
+        ASSERT(json_get_int(result, "goal_id", -1) == 0, "first goal id");
+        ASSERT(!RUN_TALONS("{\"action\":\"advance\",\"step\":\"capture\"}"), "missing id");
+        ASSERT(!RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"grip\"}"),
+               "grip before strike");
+        ASSERT(RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"strike\"}"), "strike");
+        ASSERT(RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"capture\"}"),
+               "capture");
+        ASSERT(!RUN_TALONS("{\"action\":\"advance\",\"goal_id\":0,\"step\":\"capture\"}"),
+               "repeated capture should fail");
+    }
+    ASSERT(RUN_TALONS("{\"action\":\"status\"}"), "status");
+    ASSERT(strstr(result, "\"direct\":0.750"), "one win plus half-win prior over two attempts");
+    ASSERT(json_get_int(result, "wins", -1) == (reload ? 0 : 1), "session wins");
+    if (!reload)
+        return;
+
+    ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"begin\",\"objective\":\"sample\"}"),
+           "begin");
+    ASSERT(json_get_int(result, "tournament_id", -1) == 0, "first tournament id");
+    ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"add\",\"tournament_id\":0,"
+                      "\"label\":\"first\"}"),
+           "add first");
+    ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"add\",\"tournament_id\":0,"
+                      "\"label\":\"second\"}"),
+           "add second");
+    ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"result\",\"tournament_id\":0,"
+                      "\"competitor_id\":0,\"score\":0}"),
+           "report first");
+    ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"result\",\"tournament_id\":0,"
+                      "\"competitor_id\":1,\"score\":1}"),
+           "report second");
+    ASSERT(RUN_TALONS("{\"action\":\"tournament\",\"step\":\"decide\",\"tournament_id\":0}"),
+           "decide");
+    ASSERT(json_get_int(result, "winner_id", -1) == 1, "highest quality wins");
+#undef RUN_TALONS
+}
+
+static void test_talons_restart(void) {
+    TEST("Talons public tool and restart");
+    char path[] = "/tmp/dsco-talons-XXXXXX";
+    int fd = mkstemp(path);
+    ASSERT(fd >= 0, "temporary database");
+    close(fd);
+    for (int i = 0; i < 2; i++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            vfs_db_t *db = vfs_open(path);
+            if (!db)
+                _exit(1);
+            talons_set_vfs(db);
+            exercise_talons(i == 1);
+            vfs_close(db);
+            _exit(tests_failed == 0 ? 0 : 1);
+        }
+        int status;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
+            WEXITSTATUS(status) != 0) {
+            unlink(path);
+            FAIL("Talons child failed");
+            return;
+        }
+    }
+    unlink(path);
+    PASS();
+}
+
 int main(void) {
     fprintf(stderr, "\n\033[1m\033[36mdsco test suite — MAGNUM COQ EDITION\033[0m\n\n");
     setenv("DSCO_DISABLE_CLAUDE_CODE_OAUTH_DISCOVERY", "1", 1);
 
     /* Initialize VOS arena subsystem — required by pipeline and other modules */
     arena_subsystem_init();
+
+    test_talons_restart();
 
     /* JSON */
     test_json_get_str();
@@ -13609,6 +13696,9 @@ int main(void) {
 
     /* ── §1-§8: Post-LLM Virtual OS Subsystem Tests ───────────────── */
 
+    /* The pipeline tests used main's scratch arena. End that lifetime before
+     * the allocator tests start their own independent init/shutdown cycles. */
+    arena_subsystem_shutdown();
     /* §2: Arena allocator */
     test_vos_arena_init_shutdown();
     test_vos_scratch_alloc();

@@ -3,6 +3,7 @@
  * See include/dsco_dht.h. Wraps vendor/dht.c (compiled in dht_impl.c). */
 
 #include "dsco_dht.h"
+#include <stddef.h>
 
 #ifdef HAVE_LIBSODIUM
 
